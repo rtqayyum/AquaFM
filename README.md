@@ -11,7 +11,7 @@ git clone https://github.com/rtqayyum/AquaFM.git AquaFM
 bash AquaFM/launch.sh --gpu USER@HPC_HOST /home/USER/AquaFM
 ```
 
-Omit `--gpu` by passing `--cpu` instead for CPU-only execution. The launcher uploads the exact committed source, refuses overwriting a different installed code version, and submits Slurm jobs via SSH. **No dataset downloads, environment setup, model downloads or training on login nodes.** It prints actual Slurm IDs on acceptance. Use the same commit for resume; do not change code while jobs are active. Existing files/results are never removed by the launcher.
+Omit `--gpu` by passing `--cpu` instead for CPU-only execution. The launcher uploads the exact committed source, refuses overwriting a different installed code version unless explicitly authorized with `AQUAFM_UPGRADE_FROM=<exact installed commit SHA>`, and submits Slurm jobs via SSH. **No dataset downloads, environment setup, model downloads or training on login nodes.** It prints actual Slurm IDs on acceptance. Use the same commit for resume; do not change code while jobs are active. Existing files/results are never removed by the launcher.
 
 ## Data credentials and restrictions
 
@@ -36,7 +36,7 @@ Sources: https://api.waterdata.usgs.gov/ogcapi/v1/collections ; https://data.neo
 
 ## HPC job structure
 
-The project root is `$HOME/AquaFM/` (absolute paths are resolved on HPC); all scheduler log paths are absolute when using the submission script. The examples below use `/home/USER/AquaFM` as a placeholder. `scripts/submit.sh` reads `sinfo` limits for `longq` and optionally `gpuq`; requests advertised finite maximum (or 23h if unlimited). Account/QOS limits may be stricter. Queue names and hardware are user-provided, not independently verified. Default `Batch` header requests 40 tasks × 1 CPU, 23h, no GPU. `BatchGPU` requests 1 GPU + 4 CPUs for actual Transformer training. CUDA 12.4 PyTorch wheel is proposed; HPC GPU driver must support it. Module `anaconda3` must supply Python 3.10–3.12, `venv`, and internet access to package indexes. CPU/GPU venvs independent. Dependencies and caches stay in project. No shared Conda modification or job cancellation.
+The project root is `$HOME/AquaFM/` (absolute paths are resolved on HPC); all scheduler log paths are absolute when using the submission script. The examples below use `/home/USER/AquaFM` as a placeholder. `scripts/submit.sh` reads `sinfo` limits for `longq` and optionally `gpuq`; requests advertised finite maximum (or 23h if unlimited). Account/QOS limits may be stricter. Queue names and hardware are user-provided, not independently verified. Default `Batch` header requests 40 tasks × 1 CPU, 23h, no GPU. `BatchGPU` requests 1 GPU + 4 CPUs for actual Transformer training. CUDA 12.4 PyTorch wheel is proposed; HPC GPU driver must support it. Module `anaconda3` must load successfully. If its Python is 3.10–3.12, the script uses a local venv; otherwise it creates a project-local Conda prefix with Python 3.11 and pip from conda-forge. Both branches verify Python compatibility and the interpreter prefix before installing packages. CPU/GPU environments are independent and all downloads run inside Slurm; compute-node internet access to package indexes is required. Dependencies and caches stay in project. No shared Conda modification or job cancellation.
 
 | Job | Partition | Allocation | Dependency |
 |---|---|---|---|

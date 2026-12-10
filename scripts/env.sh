@@ -35,10 +35,35 @@ export VENV
 # Protect setup from simultaneous jobs. No 'pip install --user' or shared conda modifications.
 exec 8>"$AQUAFM_ROOT/.cache/env-$mode.lock"
 flock 8
+# The site module can provide an older Python. Bootstrap a compatible interpreter
+# in a project-local Conda prefix instead of updating the shared installation.
+compatible_python() {
+  "$1" -c 'import sys; sys.exit(not ((3,10) <= sys.version_info[:2] <= (3,12)))' >/dev/null 2>&1
+}
 if [[ ! -x "$VENV/bin/python" ]]; then
-  python -c 'import sys; assert (3,10) <= sys.version_info[:2] <= (3,12), "Need Python 3.10–3.12 from cluster module"'
-  python -m venv "$VENV"
+  echo "Environment setup on $(hostname), mode=$mode, prefix=$VENV"
+  python --version 2>&1 || true
+  if compatible_python python; then
+    python -m venv "$VENV"
+  else
+    echo 'Cluster Python is incompatible; creating project-local Python 3.11 with Conda.'
+    command -v conda >/dev/null || { echo 'Conda executable not available after module load' >&2; exit 1; }
+    export CONDA_AUTO_UPDATE_CONDA=false
+    # CPU and GPU jobs use separate prefixes, but share the local package cache.
+    exec 7>"$AQUAFM_ROOT/.cache/conda-create.lock"
+    flock 7
+    conda create --yes --prefix "$VENV" --override-channels --channel conda-forge --no-default-packages python=3.11 pip
+    flock -u 7
+    exec 7>&-
+  fi
 fi
+if ! compatible_python "$VENV/bin/python"; then
+  echo "Invalid Python in $VENV; preserve that prefix and inspect before retrying." >&2
+  exit 1
+fi
+"$VENV/bin/python" --version
+# Confirm the interpreter belongs to this prefix BEFORE any package install.
+"$VENV/bin/python" -c 'import os,sys; from pathlib import Path; assert Path(sys.prefix).resolve() == Path(os.environ["VENV"]).resolve(), "Interpreter is not project-local"'
 stamp="$(sha256sum requirements.txt | cut -d' ' -f1)-torch2.6.0-$TORCH_INDEX"
 if [[ ! -f "$VENV/.ready" ]] || [[ "$(<"$VENV/.ready")" != "$stamp" ]]; then
   "$VENV/bin/python" -m pip install --index-url "$TORCH_INDEX" 'torch==2.6.0'

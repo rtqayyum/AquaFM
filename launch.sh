@@ -9,10 +9,15 @@ for exe in git ssh rsync; do command -v "$exe" >/dev/null || { echo "Missing $ex
 # Only the committed source is sent. Do not transfer local secrets or outputs.
 commit=$(git rev-parse HEAD)
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || { echo 'Tracked source modified; commit or restore before launch'; exit 1; }
-ssh "$remote" "set -e; test '$root' = \"\$HOME/AquaFM\"; mkdir -p '$root/logs' '$root/outputs' '$root/.secrets'; chmod 700 '$root/.secrets'; if squeue -h -u \"\$(id -un)\" -o '%j' | grep -Eq '^AquaFM_(DataAudit|CPU_Pilot|Backbone|Research)$'; then echo 'AquaFM jobs are active; refusing upload'; exit 1; fi; if test -f '$root/version.txt'; then test \"\$(cat '$root/version.txt')\" = '$commit' || { echo 'Different code version already installed; review before updating'; exit 1; }; elif test -f '$root/Batch'; then echo 'Unmanaged existing Batch; refusing overwrite'; exit 1; fi"
+# Explicitly authorize a reviewed upgrade from one exact installed commit only.
+upgrade="${AQUAFM_UPGRADE_FROM:-}"
+if [[ -n "$upgrade" ]]; then
+  [[ "$upgrade" =~ ^[a-f0-9]{40}$ ]] && git merge-base --is-ancestor "$upgrade" "$commit" || { echo 'Invalid upgrade base commit'; exit 1; }
+fi
+ssh "$remote" "set -euo pipefail; test '$root' = \"\$HOME/AquaFM\"; mkdir -p '$root/logs' '$root/outputs' '$root/.secrets'; chmod 700 '$root/.secrets'; active=\$(squeue -h -u \"\$(id -un)\" -o '%j'); if grep -Eq '^AquaFM_(DataAudit|CPU_Pilot|Backbone|Research)$' <<< \"\$active\"; then echo 'AquaFM jobs are active; refusing upload'; exit 1; fi; if test -f '$root/version.txt'; then installed=\$(cat '$root/version.txt'); if test \"\$installed\" != '$commit'; then test -n '$upgrade' && test \"\$installed\" = '$upgrade' || { echo 'Different code version already installed; review before updating'; exit 1; }; echo 'Reviewed AquaFM source upgrade authorized'; fi; elif test -f '$root/Batch'; then echo 'Unmanaged existing Batch; refusing overwrite'; exit 1; fi"
 # Stage only Git-tracked allowlisted source, no user data or external paths.
 stage=$(mktemp -d); trap 'rm -rf -- "$stage"' EXIT
 # Archive a known commit, not the working tree.
-git archive "$commit" .gitignore README.md requirements.txt Batch BatchGPU launch.sh aquafm configs scripts tests | tar -x -C "$stage"
+git archive "$commit" .gitignore README.md VALIDATION.txt requirements.txt Batch BatchGPU launch.sh aquafm configs scripts tests | tar -x -C "$stage"
 rsync -az --progress "$stage/" "$remote:$root/"
 ssh "$remote" "set -e; printf '%s\\n' '$commit' > '$root/version.txt'; cd '$root'; bash scripts/submit.sh '$mode'"
