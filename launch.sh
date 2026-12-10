@@ -14,10 +14,17 @@ upgrade="${AQUAFM_UPGRADE_FROM:-}"
 if [[ -n "$upgrade" ]]; then
   [[ "$upgrade" =~ ^[a-f0-9]{40}$ ]] && git merge-base --is-ancestor "$upgrade" "$commit" || { echo 'Invalid upgrade base commit'; exit 1; }
 fi
-ssh "$remote" "set -euo pipefail; test '$root' = \"\$HOME/AquaFM\"; mkdir -p '$root/logs' '$root/outputs' '$root/.secrets'; chmod 700 '$root/.secrets'; active=\$(squeue -h -u \"\$(id -un)\" -o '%j'); if grep -Eq '^AquaFM_(DataAudit|CPU_Pilot|Backbone|Research)$' <<< \"\$active\"; then echo 'AquaFM jobs are active; refusing upload'; exit 1; fi; if test -f '$root/version.txt'; then installed=\$(cat '$root/version.txt'); if test \"\$installed\" != '$commit'; then test -n '$upgrade' && test \"\$installed\" = '$upgrade' || { echo 'Different code version already installed; review before updating'; exit 1; }; echo 'Reviewed AquaFM source upgrade authorized'; fi; elif test -f '$root/Batch'; then echo 'Unmanaged existing Batch; refusing overwrite'; exit 1; fi"
+# Slurm may only be on PATH after the site's interactive login initialization.
+# Allocate a tty for login setup, then exec a noninteractive Bash for strict errors.
+remote_login() {
+  local cmd="$1" login_cmd
+  printf -v login_cmd 'exec bash -c %q' "$cmd"
+  ssh -tt "$remote" "bash -ilc $(printf '%q' "$login_cmd")"
+}
+remote_login "set -euo pipefail; for exe in squeue sinfo sbatch; do command -v \$exe >/dev/null || { echo \"Missing Slurm command \$exe after login initialization\" >&2; exit 1; }; done; test '$root' = \"\$HOME/AquaFM\"; mkdir -p '$root/logs' '$root/outputs' '$root/.secrets'; chmod 700 '$root/.secrets'; active=\$(squeue -h -u \"\$(id -un)\" -o '%j'); if grep -Eq '^AquaFM_(DataAudit|CPU_Pilot|Backbone|Research)$' <<< \"\$active\"; then echo 'AquaFM jobs are active; refusing upload'; exit 1; fi; if test -f '$root/version.txt'; then installed=\$(cat '$root/version.txt'); if test \"\$installed\" != '$commit'; then test -n '$upgrade' && test \"\$installed\" = '$upgrade' || { echo 'Different code version already installed; review before updating'; exit 1; }; echo 'Reviewed AquaFM source upgrade authorized'; fi; elif test -f '$root/Batch'; then echo 'Unmanaged existing Batch; refusing overwrite'; exit 1; fi"
 # Stage only Git-tracked allowlisted source, no user data or external paths.
 stage=$(mktemp -d); trap 'rm -rf -- "$stage"' EXIT
 # Archive a known commit, not the working tree.
 git archive "$commit" .gitignore README.md VALIDATION.txt requirements.txt Batch BatchGPU launch.sh aquafm configs scripts tests | tar -x -C "$stage"
 rsync -az --progress "$stage/" "$remote:$root/"
-ssh "$remote" "set -e; printf '%s\\n' '$commit' > '$root/version.txt'; cd '$root'; bash scripts/submit.sh '$mode'"
+remote_login "set -e; printf '%s\\n' '$commit' > '$root/version.txt'; cd '$root'; bash scripts/submit.sh '$mode'"

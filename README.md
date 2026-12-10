@@ -11,7 +11,7 @@ git clone https://github.com/rtqayyum/AquaFM.git AquaFM
 bash AquaFM/launch.sh --gpu USER@HPC_HOST /home/USER/AquaFM
 ```
 
-Omit `--gpu` by passing `--cpu` instead for CPU-only execution. The launcher uploads the exact committed source, refuses overwriting a different installed code version unless explicitly authorized with `AQUAFM_UPGRADE_FROM=<exact installed commit SHA>`, and submits Slurm jobs via SSH. **No dataset downloads, environment setup, model downloads or training on login nodes.** It prints actual Slurm IDs on acceptance. Use the same commit for resume; do not change code while jobs are active. Existing files/results are never removed by the launcher.
+Omit `--gpu` by passing `--cpu` instead for CPU-only execution. The launcher initializes an interactive HPC login shell for Slurm preflight and submission (SSH allocates a terminal), while rsync remains non-interactive. If Slurm is still unavailable, check `command -v squeue sinfo sbatch` after manually logging in. The launcher uploads the exact committed source, refuses overwriting a different installed code version unless explicitly authorized with `AQUAFM_UPGRADE_FROM=<exact installed commit SHA>`, and submits Slurm jobs via SSH. **No dataset downloads, environment setup, model downloads or training on login nodes.** It prints actual Slurm IDs on acceptance. Use the same commit for resume; do not change code while jobs are active. Existing files/results are never removed by the launcher.
 
 ## Data credentials and restrictions
 
