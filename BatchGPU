@@ -1,0 +1,26 @@
+#!/bin/bash -l
+#SBATCH --job-name=AquaFM_Backbone
+#SBATCH --partition=gpuq
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=4
+#SBATCH --gres=gpu:1
+#SBATCH --time=23:00:00
+#SBATCH --output=logs/%x_%j.out
+#SBATCH --error=logs/%x_%j.err
+set -euo pipefail
+ROOT="${AQUAFM_ROOT:-$HOME/AquaFM}"
+[[ "$ROOT" == "$HOME/AquaFM" && -n "${SLURM_JOB_ID:-}" ]] || { echo "Expected a Slurm allocation in the project home directory"; exit 1; }
+export AQUAFM_ROOT="$ROOT"
+cd "$ROOT"
+source "$ROOT/scripts/env.sh" gpu
+nvidia-smi
+"$PY" -c 'import torch; assert torch.cuda.is_available(), "CUDA unavailable; check driver and wheel"'
+# Download model weights on allocated compute node; pin upstream revisions before training.
+"$PY" -m aquafm.backbones
+set +e
+srun --ntasks=1 --cpus-per-task=4 --output="$ROOT/logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}_w%t.out" --error="$ROOT/logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}_w%t.err" "$PY" -m aquafm.train --mode gpu
+rc=$?
+"$PY" -m aquafm.report --mode gpu
+report_rc=$?
+set -e
+(( rc == 0 && report_rc == 0 )) || exit 1

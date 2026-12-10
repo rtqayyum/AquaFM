@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Run on the local workstation from a verified clone. Uploads committed source only.
+set -euo pipefail
+cd "$(dirname "$0")"
+case "${1:-}" in --cpu) mode=cpu ;; --gpu) mode=gpu ;; *) echo 'Usage: bash launch.sh --cpu|--gpu USER@HOST /home/USER/AquaFM'; exit 2;; esac
+remote="${2:?SSH destination required}"; root="${3:?Absolute remote project root required}"
+[[ "$remote" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$ && "$root" =~ ^/[A-Za-z0-9._/-]+/AquaFM$ && "$root" != *..* ]] || { echo 'Unsafe SSH destination or project root'; exit 1; }
+for exe in git ssh rsync; do command -v "$exe" >/dev/null || { echo "Missing $exe"; exit 1; }; done
+# Only the committed source is sent. Do not transfer local secrets or outputs.
+commit=$(git rev-parse HEAD)
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || { echo 'Tracked source modified; commit or restore before launch'; exit 1; }
+ssh "$remote" "set -e; test '$root' = \"\$HOME/AquaFM\"; mkdir -p '$root/logs' '$root/outputs' '$root/.secrets'; chmod 700 '$root/.secrets'; if squeue -h -u \"\$(id -un)\" -o '%j' | grep -Eq '^AquaFM_(DataAudit|CPU_Pilot|Backbone|Research)$'; then echo 'AquaFM jobs are active; refusing upload'; exit 1; fi; if test -f '$root/version.txt'; then test \"\$(cat '$root/version.txt')\" = '$commit' || { echo 'Different code version already installed; review before updating'; exit 1; }; elif test -f '$root/Batch'; then echo 'Unmanaged existing Batch; refusing overwrite'; exit 1; fi"
+# Stage only Git-tracked allowlisted source, no user data or external paths.
+stage=$(mktemp -d); trap 'rm -rf -- "$stage"' EXIT
+# Archive a known commit, not the working tree.
+git archive "$commit" .gitignore README.md requirements.txt Batch BatchGPU launch.sh aquafm configs scripts tests | tar -x -C "$stage"
+rsync -az --progress "$stage/" "$remote:$root/"
+ssh "$remote" "set -e; printf '%s\\n' '$commit' > '$root/version.txt'; cd '$root'; bash scripts/submit.sh '$mode'"

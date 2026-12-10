@@ -1,0 +1,22 @@
+PASS bash -n Batch
+PASS bash -n BatchGPU
+PASS bash -n launch.sh
+PASS bash -n scripts/env.sh
+PASS bash -n scripts/submit.sh
+PASS Python compilation
+test_native_metric (test_pilot.TestPilot.test_native_metric) ... ok
+test_no_upsampling (test_pilot.TestPilot.test_no_upsampling) ... ok
+test_scaler_training_only (test_pilot.TestPilot.test_scaler_training_only) ... ok
+test_synthetic_end_to_end_and_resume (test_pilot.TestPilot.test_synthetic_end_to_end_and_resume) ... ok
+test_variable_node_shapes (test_pilot.TestPilot.test_variable_node_shapes) ... ok
+test_wavelet_shape_and_constant (test_pilot.TestPilot.test_wavelet_shape_and_constant) ... ok
+test_window_split_no_leak (test_pilot.TestPilot.test_window_split_no_leak) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 9.738s
+
+OK
+
+Static checks: default Batch uses longq, 40 tasks x 1 CPU, 23:00:00, no GPU. Optional BatchGPU alone requests CUDA resources. Launcher and Slurm logs use $HOME/AquaFM. Environment install uses project-local .venv or .venv-gpu; no shared Anaconda write command. Launcher allowlists source and creates logs before sbatch. Queue limits queried at submission; actual cluster limits/QOS and storage quota have not been verified. All tests used synthetic fixtures only; no HPC connection, live API download, pretrained LLM, actual Slurm execution, or scientific accuracy verified. Local PyTorch 2.10.0 CPU; HPC proposed 2.6.0 wheels not tested locally.
+
+Public repository variant: removed private login details; paths resolve via $HOME/AquaFM, and submission passes absolute --chdir/--output/--error. The launcher accepts an explicit destination and root, and transfers a committed source archive only. Re-ran bash -n on all five shell entrypoints, Python compileall, and all 7 synthetic tests (all passed). No actual remote/HPC submission.

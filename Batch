@@ -1,0 +1,36 @@
+#!/bin/bash -l
+#SBATCH --job-name=AquaFM_Research
+#SBATCH --partition=longq
+#SBATCH --ntasks=40
+#SBATCH --cpus-per-task=1
+#SBATCH --time=23:00:00
+#SBATCH --output=logs/%x_%j.out
+#SBATCH --error=logs/%x_%j.err
+set -euo pipefail
+ROOT="${AQUAFM_ROOT:-$HOME/AquaFM}"
+[[ "$ROOT" == "$HOME/AquaFM" && -n "${SLURM_JOB_ID:-}" ]] || { echo "Expected a Slurm allocation in the project home directory"; exit 1; }
+export AQUAFM_ROOT="$ROOT"
+cd "$ROOT"
+source "$ROOT/scripts/env.sh" cpu
+phase="${1:-all}"
+[[ "$phase" =~ ^(data|cpu|all)$ ]] || { echo "Invalid phase: $phase"; exit 2; }
+echo "job=$SLURM_JOB_ID host=$(hostname) phase=$phase tasks=$SLURM_NTASKS config=${AQUAFM_CONFIG:-configs/pilot.json}"
+if [[ "$phase" == data || "$phase" == all ]]; then
+  # One shard per provider or USGS HUC. Acquisition uses limited concurrency, never login nodes.
+  set +e
+  srun --ntasks=7 --cpus-per-task=1 --kill-on-bad-exit=0 --output="$ROOT/logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}_data%t.out" --error="$ROOT/logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}_data%t.err" "$PY" -m aquafm.acquire
+  rc=$?
+  "$PY" -m aquafm.data
+  audit_rc=$?
+  set -e
+  if (( rc != 0 || audit_rc != 0 )); then echo "Required data/audit failure; inspect results/pilot_v1/data_audit.json"; exit 1; fi
+fi
+if [[ "$phase" == cpu || "$phase" == all ]]; then
+  set +e
+  srun --ntasks="$SLURM_NTASKS" --cpus-per-task=1 --kill-on-bad-exit=0 --output="$ROOT/logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}_w%t.out" --error="$ROOT/logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}_w%t.err" "$PY" -m aquafm.train --mode cpu
+  rc=$?
+  "$PY" -m aquafm.report --mode cpu
+  report_rc=$?
+  set -e
+  (( rc == 0 && report_rc == 0 )) || exit 1
+fi
