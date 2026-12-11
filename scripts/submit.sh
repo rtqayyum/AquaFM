@@ -10,8 +10,10 @@ chmod 700 .secrets
 mode="${1:-cpu}"
 [[ "$mode" == cpu || "$mode" == gpu ]] || { echo 'Usage: bash scripts/submit.sh [cpu|gpu]'; exit 2; }
 # Prevent submission races and duplicate jobs from this project; never cancel jobs.
-exec 9>"$ROOT/outputs/submit.lock"
-flock -n 9 || { echo 'AquaFM submission already in progress'; exit 1; }
+submit_lock="$ROOT/outputs/submit.lock.d"
+mkdir "$submit_lock" || { echo "Cannot acquire $submit_lock; inspect owner and active jobs before recovery." >&2; exit 1; }
+trap 'rm -f -- "$submit_lock/owner.txt"; rmdir -- "$submit_lock"' EXIT
+printf 'host=%s pid=%s\n' "$(hostname)" "$$" > "$submit_lock/owner.txt"
 active=$(squeue -h -u "$(id -un)" -o '%j %i' | awk '$1 ~ /^AquaFM_(DataAudit|CPU_Pilot|Backbone|Research)$/ {print}')
 if [[ -n "$active" ]]; then printf 'Existing AquaFM job(s); will not duplicate:\n%s\n' "$active"; exit 1; fi
 queue_time() {

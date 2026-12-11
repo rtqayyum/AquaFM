@@ -33,8 +33,19 @@ else
 fi
 export VENV
 # Protect setup from simultaneous jobs. No 'pip install --user' or shared conda modifications.
-exec 8>"$AQUAFM_ROOT/.cache/env-$mode.lock"
-flock 8
+# Serialize both CPU and GPU setup, including the shared project Conda cache.
+env_lock="$AQUAFM_ROOT/.cache/env-setup.lock.d"
+deadline=$((SECONDS + 7200))
+while ! mkdir "$env_lock" 2>/dev/null; do
+  if [[ ! -d "$env_lock" ]] || (( SECONDS >= deadline )); then
+    echo "Cannot acquire $env_lock; inspect owner and active jobs before recovery." >&2
+    exit 1
+  fi
+  echo "Waiting for project-local environment lock: $env_lock"
+  sleep 10
+done
+trap 'rm -f -- "$env_lock/owner.txt"; rmdir -- "$env_lock"' EXIT
+printf 'host=%s pid=%s job=%s\n' "$(hostname)" "$$" "$SLURM_JOB_ID" > "$env_lock/owner.txt"
 # The site module can provide an older Python. Bootstrap a compatible interpreter
 # in a project-local Conda prefix instead of updating the shared installation.
 compatible_python() {
@@ -49,12 +60,8 @@ if [[ ! -x "$VENV/bin/python" ]]; then
     echo 'Cluster Python is incompatible; creating project-local Python 3.11 with Conda.'
     command -v conda >/dev/null || { echo 'Conda executable not available after module load' >&2; exit 1; }
     export CONDA_AUTO_UPDATE_CONDA=false
-    # CPU and GPU jobs use separate prefixes, but share the local package cache.
-    exec 7>"$AQUAFM_ROOT/.cache/conda-create.lock"
-    flock 7
+    # The outer environment lock also protects the shared package cache.
     conda create --yes --prefix "$VENV" --override-channels --channel conda-forge --no-default-packages python=3.11 pip
-    flock -u 7
-    exec 7>&-
   fi
 fi
 if ! compatible_python "$VENV/bin/python"; then
@@ -73,6 +80,7 @@ if [[ ! -f "$VENV/.ready" ]] || [[ "$(<"$VENV/.ready")" != "$stamp" ]]; then
 fi
 "$VENV/bin/python" -c 'import sys; import numpy,pandas,requests,torch; from pathlib import Path; assert Path(sys.prefix).resolve() == Path(__import__("os").environ["VENV"]).resolve()'
 "$VENV/bin/python" -m pip freeze > "$AQUAFM_ROOT/outputs/environment_${mode}_${SLURM_JOB_ID}.txt"
-flock -u 8
-exec 8>&-
+rm -f -- "$env_lock/owner.txt"
+rmdir -- "$env_lock"
+trap - EXIT
 export PY="$VENV/bin/python"
