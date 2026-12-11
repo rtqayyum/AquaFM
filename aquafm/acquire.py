@@ -36,7 +36,9 @@ def get(s,url,path,params=None,headers=None,sha=None):
             with temp.open('wb') as f:
                 for b in r.iter_content(1024*1024): f.write(b)
     except requests.RequestException as e:
-        raise RuntimeError(f'Download failed ({type(e).__name__}, HTTP {getattr(getattr(e,"response",None),"status_code",None)}): {urlparse(url).hostname}{urlparse(url).path}') from None
+        status=getattr(getattr(e,'response',None),'status_code',None)
+        fields=','.join(sorted(params or {})) if urlparse(url).hostname=='api.waterdata.usgs.gov' else ''
+        raise RuntimeError(f'Download failed ({type(e).__name__}, HTTP {status}): {urlparse(url).hostname}{urlparse(url).path}; query_fields={fields}') from None
     if sha:
         import hashlib
         h=hashlib.md5()
@@ -61,35 +63,50 @@ def pages(s,url,params,base,max_pages=None):
         if url:
             if urlparse(url).hostname!='api.waterdata.usgs.gov' or url in seen: raise RuntimeError('Unsafe or repeating pagination URL')
             seen.add(url)
-        time.sleep(0.25)
+        time.sleep(1.0)
     return all_features
 
+def usgs_metadata_params(cohort, code):
+    # V1 removed location/HUC fields from time-series-metadata. The combined
+    # endpoint exposes both site and time-series properties, including data_type.
+    return {'f':'json','hydrologic_unit_code':HUC[cohort],'parameter_code':code,
+            'data_type':'Continuous values','site_type_code':'ST',
+            'computation_identifier':'Instantaneous','limit':1000}
+
+
+def usgs_candidates(features, c, cohort, code):
+    candidates=[]
+    for f in features:
+        p=f.get('properties',{}); sid=p.get('id') or p.get('time_series_id')
+        loc=p.get('monitoring_location_id'); start=p.get('begin'); end=p.get('end')
+        coords=(f.get('geometry') or {}).get('coordinates') or []
+        if (not sid or not loc or not start or not end or len(coords)<2
+            or not str(p.get('hydrologic_unit_code','')).startswith(HUC[cohort])
+            or p.get('parameter_code')!=code or p.get('site_type_code')!='ST'
+            or p.get('data_type')!='Continuous values'
+            or p.get('computation_identifier')!='Instantaneous'):
+            continue
+        try:
+            if pd.to_datetime(start,utc=True)>pd.to_datetime(c['start'],utc=True) or pd.to_datetime(end,utc=True)<pd.to_datetime(c['end'],utc=True)-pd.Timedelta(days=1): continue
+        except (TypeError,ValueError): continue
+        candidates.append((str(loc),str(sid),p,coords))
+    return sorted(candidates,key=lambda x:(x[0],x[1]))
+
+
 def usgs(c,cohort,s):
-    base=ROOT/'data/raw/usgs'/digest({k:c[k] for k in ['start','end','max_sites_per_parameter','usgs_parameters','max_metadata_pages']})[:16]/cohort
+    if not os.getenv('USGS_API_KEY','').strip():
+        return {'status':'blocked','reason':'Bulk acquisition requires a USGS API key; set .secrets/usgs_api_key (see README).'}
+    base=ROOT/'data/raw/usgs'/'v1-combined'/digest({k:c[k] for k in ['start','end','max_sites_per_parameter','usgs_parameters','max_metadata_pages']})[:16]/cohort
     records=[]; outcomes=[]
     for code in c['usgs_parameters']:
-        md=pages(s,f'{USGS}/time-series-metadata/items',{'f':'json','hydrologic_unit_code':HUC[cohort],'parameter_code':code,'computation_identifier':'Instantaneous','computation_period_identifier':'Points','limit':1000},base/code/'metadata',c['max_metadata_pages'])
-        candidates=[]
-        for f in md:
-            p=f.get('properties',{}); sid=p.get('time_series_id') or p.get('id') or f.get('id'); loc=p.get('monitoring_location_id'); start=p.get('begin_utc') or p.get('begin') or p.get('start'); end=p.get('end_utc') or p.get('end')
-            if not sid or not loc or not start or not end: continue
-            try:
-                if pd.Timestamp(start,tz='UTC') > pd.Timestamp(c['start'],tz='UTC') or pd.Timestamp(end,tz='UTC') < pd.Timestamp(c['end'],tz='UTC')-pd.Timedelta(days=1): continue
-            except (TypeError,ValueError):
-                try:
-                    if pd.to_datetime(start,utc=True)>pd.to_datetime(c['start'],utc=True) or pd.to_datetime(end,utc=True)<pd.to_datetime(c['end'],utc=True)-pd.Timedelta(days=1): continue
-                except (TypeError,ValueError): continue
-            if not str(p.get('hydrologic_unit_code','')).startswith(HUC[cohort]): continue
-            candidates.append((str(loc),str(sid),p))
+        progress(f'{cohort} code={code} requesting V1 combined metadata')
+        md=pages(s,f'{USGS}/combined-metadata/items',usgs_metadata_params(cohort,code),base/code/'metadata',c['max_metadata_pages'])
+        candidates=usgs_candidates(md,c,cohort,code)
+        progress(f'{cohort} code={code} metadata_candidates={len(candidates)}')
         chosen=set()
-        for loc,sid,p in sorted(candidates,key=lambda x:(x[0],x[1])):
+        for loc,sid,p,coords in candidates:
             if len(chosen)>=c['max_sites_per_parameter']: break
             if loc in chosen: continue
-            lp=pages(s,f'{USGS}/monitoring-locations/items',{'f':'json','id':loc,'limit':10},base/'locations'/digest(loc)[:20],5)
-            matches=[f for f in lp if str(f.get('id'))==loc or f.get('properties',{}).get('id')==loc or f.get('properties',{}).get('monitoring_location_id')==loc]
-            if not matches: continue
-            m=matches[0].get('properties',{}); coords=(matches[0].get('geometry') or {}).get('coordinates') or []
-            if m.get('site_type_code')!='ST' or len(coords)<2: continue
             chosen.add(loc)
             sub=base/code/digest(sid)[:20]; chunks=[]
             edges=list(pd.date_range(c['start'],c['end'],freq='QS'))
@@ -98,6 +115,7 @@ def usgs(c,cohort,s):
             for a,b in zip(edges,edges[1:]):
                 fs=pages(s,f'{USGS}/continuous/items',{'f':'json','time_series_id':sid,'datetime':a.strftime('%Y-%m-%dT00:00:00Z')+'/'+b.strftime('%Y-%m-%dT00:00:00Z'),'limit':10000},sub/a.strftime('%Y%m%d'),200)
                 rows=[q.get('properties',{}) for q in fs]; chunks.extend(rows)
+                progress(f'{cohort} code={code} station={loc} quarter={a:%Y%m%d} rows={len(rows)}')
             # The raw pages are authoritative; never silently merge distinct series or methods.
             if chunks:
                 df=pd.DataFrame(chunks)
@@ -115,6 +133,7 @@ def usgs(c,cohort,s):
                 method=str(df.method_category.iloc[0]) if 'method_category' in df and len(df) else 'unreported'
                 if df.empty: continue
                 observed_unit=str(df.unit_of_measure.iloc[0]); df=df[['time','value']].sort_values('time'); out=sub/'approved.csv.gz'
+                out.parent.mkdir(parents=True,exist_ok=True)
                 temp=out.with_name('approved.part.gz'); df.to_csv(temp,index=False,compression='gzip'); os.replace(temp,out)
                 records.append({'cohort':cohort,'provider':'USGS','station':loc,'series':sid,'parameter':code,'unit':str(p.get('unit_of_measure') or ''),'observed_unit':observed_unit,'method':method,'lat':coords[1],'lon':coords[0],'path':str(out.relative_to(ROOT)),'sha256':filehash(out),'n':len(df)})
             progress(f'{cohort} code={code} station={loc} series={sid} approved={len(df) if chunks else 0}')
@@ -170,7 +189,9 @@ def main():
     if not os.environ.get('SLURM_JOB_ID'): raise SystemExit('Network acquisition must run inside a Slurm job.')
     c=config(); i,n=rank(); state=ROOT/'data/manifest'/c['name']/'acquisition'; state.mkdir(parents=True,exist_ok=True)
     failed=False
-    for provider in PROVIDERS[i::n]:
+    # Keep USGS requests serial; USGS cautions against HPC-scale parallel downloads.
+    shards=[list(HUC),['NEON'],['NTL'],['NOAA']]
+    for provider in [p for shard in shards[i::n] for p in shard]:
         p=state/(provider+'.json'); old=read_json(p) if p.exists() else {}
         if old.get('config_hash')==digest(c) and old.get('status') in ('downloaded','raw_downloaded_pending_schema_QA'):
             progress(f'SKIP completed {provider}'); continue

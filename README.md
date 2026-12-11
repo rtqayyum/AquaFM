@@ -15,7 +15,7 @@ Omit `--gpu` by passing `--cpu` instead for CPU-only execution. The launcher ini
 
 ## Data credentials and restrictions
 
-Obtain a free USGS API key for this request volume: https://api.waterdata.usgs.gov/docs/ogcapi/keys/ . Anonymous access may be rate-limited. NEON requires an API token for downloads: https://data.neonscience.org/data-api/authentication/ . Store credentials only in permission-restricted HPC files, never Git or command lines. To enable credentials before first submission, run the following in Bash on your Mac:
+A free USGS API key is now required for bulk acquisition: https://api.waterdata.usgs.gov/docs/ogcapi/keys/ . The pilot fails its data gate without a key; no synthetic replacement is permitted. V1 uses the combined-metadata endpoint with HUC, stream, parameter and continuous-value filters, per https://waterdata.usgs.gov/blog/api-v1-release/ . NEON requires an API token for downloads: https://data.neonscience.org/data-api/authentication/ . Store credentials only in permission-restricted HPC files, never Git or command lines. To enable credentials before first submission, run the following in Bash on your Mac:
 
 ```bash
 ssh USER@HPC_HOST 'umask 077; mkdir -p /home/USER/AquaFM/.secrets'
@@ -40,11 +40,11 @@ The project root is `$HOME/AquaFM/` (absolute paths are resolved on HPC); all sc
 
 | Job | Partition | Allocation | Dependency |
 |---|---|---|---|
-| AquaFM_DataAudit | longq | 7 × 1 CPU | None |
+| AquaFM_DataAudit | longq | 4 × 1 CPU | None |
 | AquaFM_CPU_Pilot | longq | 40 × 1 CPU | afterok:data audit |
 | AquaFM_Backbone | gpuq | 1 GPU + 4 CPUs | afterok:data audit; optional |
 
-Data job uses seven provider/HUC shards (four USGS, NEON, NTL, NOAA), not forty concurrent API downloaders. Training uses deterministic `srun` rank assignments, up to 40 CPU workers (33 configured CPU groups in v0.1; idle ranks exit). Experiments sharing pooled checkpoints execute as one group; the pooled stage is not trained separately per task. One GPU runs 36 configured groups serially, with resumable epoch checkpoints. Actual task count, time, RAM and VRAM depend on downloaded data; a pilot may require multiple allocations. No promise it fits a single wall time; resubmit after timeouts. Scheduler memory defaults are used until actual worker usage and site allocation rules can be profiled; OOM is reported as failure.
+Data job uses four shards: one serial USGS downloader across the four HUCs, plus NEON, NTL and NOAA workers. USGS requests are paced, respect retry-after, and do not use parallel bulk streams from the HPC. The raw V1 combined-metadata cache is separated from the old query cache. Training uses deterministic `srun` rank assignments, up to 40 CPU workers (33 configured CPU groups in v0.1; idle ranks exit). Experiments sharing pooled checkpoints execute as one group; the pooled stage is not trained separately per task. One GPU runs 36 configured groups serially, with resumable epoch checkpoints. Actual task count, time, RAM and VRAM depend on downloaded data; a pilot may require multiple allocations. No promise it fits a single wall time; resubmit after timeouts. Scheduler memory defaults are used until actual worker usage and site allocation rules can be profiled; OOM is reported as failure.
 
 ## Models and scientific controls
 
@@ -80,7 +80,7 @@ grep -RniE 'error|fatal|failed|traceback|oom|killed|timeout' /home/USER/AquaFM/l
 ssh USER@HPC_HOST 'cd /home/USER/AquaFM && bash scripts/submit.sh gpu'
 ```
 
-Use `cpu` if no GPU intended. Cached downloads and completed groups reused; interrupted training resumes from most recent saved epoch. After a successful audit, frozen task arrays reused. New data/config requires new run name and explicit review. To submit only acquisition manually after upload: `cd "$HOME/AquaFM" && mkdir -p logs && sbatch --job-name=AquaFM_DataAudit --ntasks=7 "$HOME/AquaFM/Batch" data` (23h header; verify queue limit or use launcher). Never cancel jobs outside this project.
+Use `cpu` if no GPU intended. Cached downloads and completed groups reused; interrupted training resumes from most recent saved epoch. After a successful audit, frozen task arrays reused. New data/config requires new run name and explicit review. To submit only acquisition manually after upload: `cd "$HOME/AquaFM" && mkdir -p logs && sbatch --job-name=AquaFM_DataAudit --ntasks=4 "$HOME/AquaFM/Batch" data` (23h header; verify queue limit or use launcher). Never cancel jobs outside this project.
 
 ## Outputs
 

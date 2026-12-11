@@ -25,9 +25,9 @@ queue_time() {
 }
 ct=$(queue_time longq)
 if [[ "$mode" == gpu ]]; then gt=$(queue_time gpuq); fi
-j=$(sbatch --parsable --chdir="$ROOT" --output="$ROOT/logs/%x_%j.out" --error="$ROOT/logs/%x_%j.err" --job-name=AquaFM_DataAudit --partition=longq --ntasks=7 --cpus-per-task=1 --time="$ct" "$ROOT/Batch" data); data_id=${j%%;*}
+j=$(sbatch --parsable --chdir="$ROOT" --output="$ROOT/logs/%x_%j.out" --error="$ROOT/logs/%x_%j.err" --job-name=AquaFM_DataAudit --partition=longq --ntasks=4 --cpus-per-task=1 --time="$ct" "$ROOT/Batch" data); data_id=${j%%;*}
 [[ "$data_id" =~ ^[0-9]+$ ]] || { echo "Invalid job ID $j"; exit 1; }
-printf 'Data audit job: %s (7 CPU tasks, %s)\n' "$data_id" "$ct"
+printf 'Data audit job: %s (4 CPU tasks, %s)\n' "$data_id" "$ct"
 j=$(sbatch --parsable --chdir="$ROOT" --output="$ROOT/logs/%x_%j.out" --error="$ROOT/logs/%x_%j.err" --job-name=AquaFM_CPU_Pilot --dependency="afterok:$data_id" --kill-on-invalid-dep=yes --partition=longq --ntasks=40 --cpus-per-task=1 --time="$ct" "$ROOT/Batch" cpu); cpu_id=${j%%;*}
 [[ "$cpu_id" =~ ^[0-9]+$ ]] || { echo "Invalid job ID $j"; exit 1; }
 printf 'CPU pilot job: %s (40 CPU tasks, %s)\n' "$cpu_id" "$ct"
