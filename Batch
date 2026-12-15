@@ -13,9 +13,14 @@ export AQUAFM_ROOT="$ROOT"
 cd "$ROOT"
 source "$ROOT/scripts/env.sh" cpu
 phase="${1:-all}"
-[[ "$phase" =~ ^(data|cpu|all)$ ]] || { echo "Invalid phase: $phase"; exit 2; }
+[[ "$phase" =~ ^(data|cpu|all|probe)$ ]] || { echo "Invalid phase: $phase"; exit 2; }
 echo "job=$SLURM_JOB_ID host=$(hostname) phase=$phase tasks=$SLURM_NTASKS config=${AQUAFM_CONFIG:-configs/pilot.json}"
+if [[ "$phase" == probe ]]; then
+  "$PY" -m aquafm.preflight
+  exit 0
+fi
 if [[ "$phase" == data || "$phase" == all ]]; then
+  "$PY" -m aquafm.preflight --require-key
   # Four shards: serial USGS cohorts plus NEON, NTL, NOAA; never login nodes.
   set +e
   srun --ntasks=4 --cpus-per-task=1 --kill-on-bad-exit=0 --output="$ROOT/logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}_data%t.out" --error="$ROOT/logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}_data%t.err" "$PY" -m aquafm.acquire
