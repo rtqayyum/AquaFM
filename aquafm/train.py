@@ -1,5 +1,6 @@
 """Resumable pooled/adapted/specialist pilot. All test windows shared by models."""
-import argparse, os, random, time, math, copy, fcntl
+import argparse, os, random, time, math, copy
+from contextlib import contextmanager
 from pathlib import Path
 import numpy as np
 import torch
@@ -178,18 +179,33 @@ def experiments(c,mode):
     return [(model,d,s,r) for model in c['gpu_models'] for d in c['gpu_depths'] for s in c['seeds'] for r in c['regimes']]
 
 
+@contextmanager
+def group_lock(rd):
+    lock=rd/'run.lock.d'
+    lock.mkdir()
+    try:
+        write_json(lock/'owner.json',{'job':os.getenv('SLURM_JOB_ID'),'pid':os.getpid()})
+        yield
+    finally:
+        (lock/'owner.json').unlink(missing_ok=True)
+        lock.rmdir()
+
+
 def main():
-    parser=argparse.ArgumentParser(); parser.add_argument('--mode',choices=['cpu','gpu'],required=True); a=parser.parse_args(); c=config(); m,mhash=load_tasks(c); i,n=rank(); torch.set_num_threads(max(1,int(os.environ.get('SLURM_CPUS_PER_TASK','1')))); torch.set_num_interop_threads(1)
+    parser=argparse.ArgumentParser(); parser.add_argument('--mode',choices=['cpu','gpu'],required=True); parser.add_argument('--index',type=int); a=parser.parse_args(); c=config(); m,mhash=load_tasks(c); i,n=rank(); torch.set_num_threads(max(1,int(os.environ.get('SLURM_CPUS_PER_TASK','1')))); torch.set_num_interop_threads(1)
     device=torch.device('cuda' if a.mode=='gpu' else 'cpu');
     if a.mode=='gpu' and not torch.cuda.is_available(): raise RuntimeError('GPU requested but CUDA unavailable')
     revs=read_json(ROOT/'data/manifest'/c['name']/'backbones.json') if a.mode=='gpu' else {}
     failed=[]
-    for model,d,s,r in experiments(c,a.mode)[i::n]:
+    plan=experiments(c,a.mode)
+    if a.index is not None and not 0<=a.index<len(plan): raise ValueError('Invalid experiment index')
+    for model,d,s,r in ([plan[a.index]] if a.index is not None else plan[i::n]):
         gid=f'{model}_d{d}_{r}_s{s}'; rd=run_dir(c)/'experiments'/gid; rd.mkdir(parents=True,exist_ok=True)
         try:
-            with (rd/'run.lock').open('a') as lock:
-                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with group_lock(rd):
+                progress(f'START {gid} job={os.getenv("SLURM_JOB_ID")} array={os.getenv("SLURM_ARRAY_TASK_ID")}')
                 group(c,mhash,m['tasks'],model,d,s,r,device,revs.get(BACKBONES.get(model)))
+                (rd/'failure.json').unlink(missing_ok=True)
         except Exception as e:
             import traceback; traceback.print_exc(); write_json(rd/'failure.json',{'error':str(e),'group':gid}); failed.append(gid)
     progress(f'WORKER_FINISHED rank={i} failures={len(failed)}');

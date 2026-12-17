@@ -15,12 +15,11 @@ cd "$ROOT"
 source "$ROOT/scripts/env.sh" gpu
 nvidia-smi
 "$PY" -c 'import torch; assert torch.cuda.is_available(), "CUDA unavailable; check driver and wheel"'
-# Download model weights on allocated compute node; pin upstream revisions before training.
-"$PY" -m aquafm.backbones
-set +e
-srun --ntasks=1 --cpus-per-task=4 --output="$ROOT/logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}_w%t.out" --error="$ROOT/logs/${SLURM_JOB_NAME}_${SLURM_JOB_ID}_w%t.err" "$PY" -m aquafm.train --mode gpu
-rc=$?
-"$PY" -m aquafm.report --mode gpu
-report_rc=$?
-set -e
-(( rc == 0 && report_rc == 0 )) || exit 1
+# A separate preparation job pins and caches weights before the array.
+if [[ "${1:-}" == prepare ]]; then
+  "$PY" -m aquafm.backbones
+else
+  : "${SLURM_ARRAY_TASK_ID:?GPU training requires an array index}"
+  export HF_HUB_OFFLINE=1
+  "$PY" -m aquafm.train --mode gpu --index "$SLURM_ARRAY_TASK_ID"
+fi
