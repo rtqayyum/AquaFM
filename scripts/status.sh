@@ -28,3 +28,6 @@ printf '\n===== Most recent logs =====\n'
 logs=(logs/AquaFM_*.err logs/AquaFM_*.out)
 if ((${#logs[@]})); then ls -lht -- "${logs[@]}" | sed -n '1,15p'; fi
 if [[ -f results/pilot_v1/data_audit.md ]]; then cat results/pilot_v1/data_audit.md; fi
+
+printf '\n===== Experiment failures (paths only) =====\n'
+if [[ -d results/pilot_v1/experiments ]]; then find results/pilot_v1/experiments -name failure.json -print; fi

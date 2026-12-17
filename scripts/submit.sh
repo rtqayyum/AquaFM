@@ -35,24 +35,30 @@ ct=$(queue_time longq)
 if [[ "$mode" == gpu ]]; then
   gt=$(queue_time gpuq)
   # Fixed reviewed pilot plan; fail closed if config differs from the array size.
-  count=$(python -c 'import json; c=json.load(open("configs/pilot.json")); print(len(c["gpu_models"])*len(c["gpu_depths"])*len(c["seeds"])*len(c["regimes"]))')
+  count=$("$ROOT/.venv/bin/python" -B -c 'import json; c=json.load(open("configs/pilot.json")); print(len(c["gpu_models"])*len(c["gpu_depths"])*len(c["seeds"])*len(c["regimes"]))')
   [[ "$count" =~ ^[1-9][0-9]*$ ]] || exit 1
 fi
 j=$(sbatch --parsable --chdir="$ROOT" --output="$ROOT/logs/%x_%j.out" --error="$ROOT/logs/%x_%j.err" --job-name=AquaFM_DataAudit --partition=longq --ntasks=4 --cpus-per-task=1 --time="$ct" "$ROOT/Batch" data); data_id=${j%%;*}
 [[ "$data_id" =~ ^[0-9]+$ ]] || { echo "Invalid job ID $j"; exit 1; }
+ledger="$ROOT/outputs/submission_${data_id}.txt"
+printf 'data=%s\n' "$data_id" > "$ledger"
 printf 'Data audit job: %s (4 CPU tasks, %s)\n' "$data_id" "$ct"
 j=$(sbatch --parsable --chdir="$ROOT" --output="$ROOT/logs/%x_%j.out" --error="$ROOT/logs/%x_%j.err" --job-name=AquaFM_CPU_Pilot --dependency="afterok:$data_id" --kill-on-invalid-dep=yes --partition=longq --ntasks=40 --cpus-per-task=1 --time="$ct" "$ROOT/Batch" cpu); cpu_id=${j%%;*}
 [[ "$cpu_id" =~ ^[0-9]+$ ]] || { echo "Invalid job ID $j"; exit 1; }
+printf 'cpu=%s\n' "$cpu_id" >> "$ledger"
 printf 'CPU pilot job: %s (40 CPU tasks, %s)\n' "$cpu_id" "$ct"
 gpu_id=""; prep_id=""; report_id=""
 if [[ "$mode" == gpu ]]; then
   j=$(sbatch --parsable --chdir="$ROOT" --job-name=AquaFM_GPUPrep --dependency="afterok:$data_id" --kill-on-invalid-dep=yes --partition=gpuq --gres=gpu:1 --time="$gt" "$ROOT/BatchGPU" prepare); prep_id=${j%%;*}
   [[ "$prep_id" =~ ^[0-9]+$ ]] || exit 1
+  printf 'prep=%s\n' "$prep_id" >> "$ledger"
   j=$(sbatch --parsable --chdir="$ROOT" --job-name=AquaFM_Backbone --output="$ROOT/logs/%x_%A_%a.out" --error="$ROOT/logs/%x_%A_%a.err" --dependency="afterok:$prep_id" --kill-on-invalid-dep=yes --partition=gpuq --gres=gpu:1 --array="0-$((count-1))%1" --time="$gt" "$ROOT/BatchGPU"); gpu_id=${j%%;*}
   [[ "$gpu_id" =~ ^[0-9]+$ ]] || exit 1
+  printf 'gpu=%s\n' "$gpu_id" >> "$ledger"
   printf 'GPU array: %s (%s experiments, one concurrent GPU)\n' "$gpu_id" "$count"
   j=$(sbatch --parsable --chdir="$ROOT" --job-name=AquaFM_Report --dependency="afterany:$cpu_id:$gpu_id" --partition=longq --ntasks=1 --cpus-per-task=1 --time="$ct" "$ROOT/Batch" report); report_id=${j%%;*}
   [[ "$report_id" =~ ^[0-9]+$ ]] || exit 1
+  printf 'report=%s\n' "$report_id" >> "$ledger"
 fi
 printf 'data=%s\ncpu=%s\nprep=%s\ngpu=%s\nreport=%s\n' "$data_id" "$cpu_id" "$prep_id" "$gpu_id" "$report_id" | tee "$ROOT/outputs/submission_${data_id}.txt"
 printf 'Monitor: squeue -u %s\n' "$(id -un)"
