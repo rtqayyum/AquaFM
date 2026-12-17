@@ -97,17 +97,19 @@ def usgs(c,cohort,s):
     if not os.getenv('USGS_API_KEY','').strip():
         return {'status':'blocked','reason':'Bulk acquisition requires a USGS API key; set .secrets/usgs_api_key (see README).'}
     base=ROOT/'data/raw/usgs'/'v1-combined'/digest({k:c[k] for k in ['start','end','max_sites_per_parameter','usgs_parameters','max_metadata_pages']})[:16]/cohort
+    from .data import resample
     records=[]; outcomes=[]
     for code in c['usgs_parameters']:
         progress(f'{cohort} code={code} requesting V1 combined metadata')
         md=pages(s,f'{USGS}/combined-metadata/items',usgs_metadata_params(cohort,code),base/code/'metadata',c['max_metadata_pages'])
         candidates=usgs_candidates(md,c,cohort,code)
         progress(f'{cohort} code={code} metadata_candidates={len(candidates)}')
-        chosen=set()
+        chosen=set(); groups={}; attempted=0
         for loc,sid,p,coords in candidates:
-            if len(chosen)>=c['max_sites_per_parameter']: break
+            if any(len(v)>=c['max_sites_per_parameter'] for v in groups.values()): break
             if loc in chosen: continue
-            chosen.add(loc)
+            if attempted>=64: break
+            attempted+=1
             sub=base/code/digest(sid)[:20]; chunks=[]
             edges=list(pd.date_range(c['start'],c['end'],freq='QS'))
             if not edges or edges[0]!=pd.Timestamp(c['start']): edges.insert(0,pd.Timestamp(c['start']))
@@ -122,7 +124,12 @@ def usgs(c,cohort,s):
                 need={'time','value','approval_status','unit_of_measure','time_series_id','qualifier'}
                 if not need.issubset(df.columns): raise RuntimeError(f'Unexpected continuous fields for {sid}: {sorted(need-set(df.columns))}')
                 df=df[(df['time_series_id'].astype(str)==sid)&(df['approval_status']=='Approved')]
-                df=df[df['qualifier'].map(lambda x:x is None or (isinstance(x,float) and pd.isna(x)) or str(x).strip() in ('','[]','None'))]
+                if df.empty:
+                    outcomes.append({'code':code,'site':loc,'series':sid,'status':'no_approved_rows'}); continue
+                mask=df['qualifier'].map(lambda x:x is None or (isinstance(x,float) and pd.isna(x)) or str(x).strip() in ('','[]','None')).astype(bool)
+                df=df.loc[mask].copy()
+                if df.empty:
+                    outcomes.append({'code':code,'site':loc,'series':sid,'status':'no_unflagged_rows'}); continue
                 df['value']=pd.to_numeric(df['value'],errors='coerce'); df['time']=pd.to_datetime(df['time'],utc=True,errors='coerce'); df=df.dropna(subset=['value','time','unit_of_measure'])
                 df=df[(df.time>=pd.Timestamp(c['start'],tz='UTC'))&(df.time<pd.Timestamp(c['end'],tz='UTC'))]
                 # Reject conflicting timestamps. Identical boundary duplicates are allowed.
@@ -135,10 +142,14 @@ def usgs(c,cohort,s):
                 observed_unit=str(df.unit_of_measure.iloc[0]); df=df[['time','value']].sort_values('time'); out=sub/'approved.csv.gz'
                 out.parent.mkdir(parents=True,exist_ok=True)
                 temp=out.with_name('approved.part.gz'); df.to_csv(temp,index=False,compression='gzip'); os.replace(temp,out)
+                eligible,info=resample(df,c)
+                if eligible is None:
+                    outcomes.append({'code':code,'site':loc,'series':sid,'status':'rejected','reason':info}); continue
+                chosen.add(loc)
+                groups.setdefault((observed_unit,method),set()).add(loc)
                 records.append({'cohort':cohort,'provider':'USGS','station':loc,'series':sid,'parameter':code,'unit':str(p.get('unit_of_measure') or ''),'observed_unit':observed_unit,'method':method,'lat':coords[1],'lon':coords[0],'path':str(out.relative_to(ROOT)),'sha256':filehash(out),'n':len(df)})
             progress(f'{cohort} code={code} station={loc} series={sid} approved={len(df) if chunks else 0}')
-            if len(chosen)>=c['max_sites_per_parameter']: break
-        outcomes.append({'code':code,'metadata_candidates':len(candidates),'selected':len(chosen)})
+        outcomes.append({'code':code,'metadata_candidates':len(candidates),'attempted':attempted,'selected':len(chosen),'selection_cap':64})
     return {'status':'downloaded' if records else 'no_eligible_records','records':records,'inventory':outcomes}
 
 def neon(c,s):
@@ -193,11 +204,11 @@ def main():
     shards=[list(HUC),['NEON'],['NTL'],['NOAA']]
     for provider in [p for shard in shards[i::n] for p in shard]:
         p=state/(provider+'.json'); old=read_json(p) if p.exists() else {}
-        if old.get('config_hash')==digest(c) and old.get('status') in ('downloaded','raw_downloaded_pending_schema_QA'):
+        if old.get('config_hash')==digest(c) and old.get('status') in ('downloaded','raw_downloaded_pending_schema_QA') and (provider not in HUC or old.get('selection_version')==2):
             progress(f'SKIP completed {provider}'); continue
         try:
             s=session(); result=usgs(c,provider,s) if provider in HUC else {'NEON':neon,'NTL':edi,'NOAA':noaa}[provider](c,s)
-            result.update(provider=provider,config_hash=digest(c)); write_json(p,result); progress(f'{provider}: {result["status"]}')
+            result.update(provider=provider,config_hash=digest(c),selection_version=2); write_json(p,result); progress(f'{provider}: {result["status"]}')
             if provider in HUC and result['status']!='downloaded': failed=True
         except Exception as e:
             write_json(p,{'provider':provider,'config_hash':digest(c),'status':'failed','error':str(e)}); progress(f'FAILED {provider}: {e}')

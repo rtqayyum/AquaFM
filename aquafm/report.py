@@ -4,7 +4,14 @@ from .common import config, run_dir, write_json, read_json, atomic, ROOT, progre
 from .train import experiments, load_tasks
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--mode',choices=['cpu','gpu'],required=True); a=p.parse_args(); c=config(); rd=run_dir(c); m,mh=load_tasks(c); expected=experiments(c,a.mode); rows=[]; incomplete=[]; failures=[]
+    p=argparse.ArgumentParser(); p.add_argument('--mode',choices=['cpu','gpu'],required=True); a=p.parse_args(); c=config(); rd=run_dir(c); expected=experiments(c,a.mode); rows=[]; incomplete=[]; failures=[]
+    if not (ROOT/'data/manifest'/c['name']/'tasks.json').exists():
+        audit=read_json(rd/'data_audit.json') if (rd/'data_audit.json').exists() else {}
+        summary={'mode':a.mode,'status':'blocked_data_gate','expected_groups':len(expected),'completed_groups':0,'metric_rows':0,'eligible_tasks':audit.get('eligible_tasks'),'missing_cohorts':audit.get('required_cohorts_missing')}
+        write_json(rd/f'{a.mode}_summary.json',summary)
+        atomic(rd/f'{a.mode}_report.md',('# AquaFM pilot report\n\nTraining blocked: no validated task manifest. See data_audit.json. No scientific metrics generated.\n').encode())
+        progress(json.dumps(summary)); return
+    m,mh=load_tasks(c)
     for model,d,s,r in expected:
         gid=f'{model}_d{d}_{r}_s{s}'; folder=rd/'experiments'/gid; done=folder/'done.json'; metrics=[]
         for f in sorted(folder.glob('*.json')):
